@@ -4,7 +4,9 @@ import importlib.util
 import json
 import unittest
 
-from test_cleaner import decoded, jpeg_fixture, png_fixture, segment, SECRET
+from test_cleaner import (
+    decoded, jpeg_fixture, jpeg_with_xmp, png_fixture, png_with_xmp, segment, SECRET, xmp_packet,
+)
 
 bridge_path = (
     Path(__file__).resolve().parents[1] / "android/app/src/main/python/mobile_bridge.py"
@@ -42,4 +44,16 @@ class MobileBridgeTests(unittest.TestCase):
                 source.write_bytes(data)
                 outcome = json.loads(bridge.inspect(str(source), str(candidate), True, False))
                 self.assertEqual(outcome["status"], "error", outcome)
+                self.assertFalse(candidate.exists())
+
+    def test_xmp_rotation_never_creates_candidate(self):
+        for data in (jpeg_with_xmp(6), png_with_xmp(xmp_packet(2, element=True))):
+            with self.subTest(header=data[:4]), TemporaryDirectory() as temp:
+                source, candidate = (Path(temp) / name for name in ("in", "candidate"))
+                source.write_bytes(data)
+                inspection = json.loads(bridge.inspect(str(source), "", False, False))
+                self.assertIn("旋转或翻转", " ".join(inspection["clean_blockers"]))
+                outcome = json.loads(bridge.inspect(str(source), str(candidate), True, False))
+                self.assertEqual(outcome["status"], "error")
+                self.assertEqual(outcome["clean_blockers"], inspection["clean_blockers"])
                 self.assertFalse(candidate.exists())

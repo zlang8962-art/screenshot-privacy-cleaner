@@ -7,6 +7,8 @@ import re
 import struct
 import zlib
 
+from .xmp import OrientationCheck
+
 MAX_BYTES = 64 * 1024 * 1024
 MAX_PIXELS = 32_000_000
 MAX_BLOCKS = 16_384
@@ -129,7 +131,7 @@ def _iptc_present(payload):
     return False
 
 
-def _jpeg_app(result, marker, start, end, payload_start, data, strip_icc):
+def _jpeg_app(result, marker, start, end, payload_start, data, strip_icc, orientation):
     payload = data[payload_start:end]
     name = "COM" if marker == 0xFE else f"APP{marker - 0xE0}"
     action, replacement = "remove", b""
@@ -138,8 +140,12 @@ def _jpeg_app(result, marker, start, end, payload_start, data, strip_icc):
     elif marker == 0xE1 and payload.startswith(b"Exif\x00\x00"):
         kind = "EXIF"
         result.exif_spans.append((payload_start + 6, end))
-    elif marker == 0xE1 and payload.startswith((XMP, EXTENDED_XMP)):
-        kind = "Extended XMP" if payload.startswith(EXTENDED_XMP) else "XMP"
+    elif marker == 0xE1 and payload.startswith(XMP):
+        kind = "XMP"
+        orientation.packet(payload[len(XMP):])
+    elif marker == 0xE1 and payload.startswith(EXTENDED_XMP):
+        kind = "Extended XMP"
+        orientation.extended(payload[len(EXTENDED_XMP):])
     elif marker == 0xED and payload.startswith(PHOTOSHOP):
         kind = "Photoshop/IPTC" if _iptc_present(payload) else "Photoshop resource"
     elif marker == 0xE2 and payload.startswith(b"MPF\x00"):
@@ -198,6 +204,7 @@ def _vivo_screenshot_fields(tail):
 
 def _parse_jpeg(data, strip_icc):
     result = Container("JPEG")
+    orientation = OrientationCheck(result.blockers)
     view = memoryview(data)
     digest = sha256(JPEG_MAGIC)
     offset, scans = 2, 0
@@ -221,6 +228,7 @@ def _parse_jpeg(data, strip_icc):
                 fields = _vivo_screenshot_fields(tail)
                 kind = "vivo screenshot trailer" if fields else "Trailer"
                 result.record("EOI+", kind, offset, len(data), tail, fields=fields)
+            orientation.finish()
             return result
         is_app = 0xE0 <= marker <= 0xEF or marker == 0xFE
         if not is_app and marker not in JPEG_CODING:
@@ -232,7 +240,7 @@ def _parse_jpeg(data, strip_icc):
         if length < 2 or end > len(data):
             raise ImageError("JPEG 段长度越界")
         if is_app:
-            _jpeg_app(result, marker, start, end, offset + 2, data, strip_icc)
+            _jpeg_app(result, marker, start, end, offset + 2, data, strip_icc, orientation)
         else:
             # Exclude formatting fill bytes but preserve every coding byte and restart marker.
             digest.update(view[offset - 2:end])
@@ -286,6 +294,7 @@ def _validate_png_stream(view, spans, remaining):
 
 def _parse_png(data, strip_icc):
     result = Container("PNG")
+    orientation = OrientationCheck(result.blockers)
     view = memoryview(data)
     digest = sha256(PNG_MAGIC)
     offset = len(PNG_MAGIC)
@@ -356,6 +365,8 @@ def _parse_png(data, strip_icc):
                 if key.startswith(b"Raw profile type "):
                     kind = {b"exif": "EXIF text profile", b"iptc": "IPTC text profile",
                             b"xmp": "XMP"}.get(key[17:].lower(), "Text profile")
+                if kind == "XMP":
+                    orientation.png(name, payload, key)
             elif name == b"iCCP":
                 kind = "ICC profile"
                 action = "remove" if strip_icc else "keep"

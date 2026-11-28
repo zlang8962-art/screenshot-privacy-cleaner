@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from hashlib import sha256
+from hashlib import md5, sha256
 from io import BytesIO
 import json
 from pathlib import Path
@@ -56,6 +56,35 @@ def chunk(name, payload=b""):
     return struct.pack(">I", len(payload)) + body + struct.pack(">I", zlib.crc32(body))
 
 
+def xmp_packet(orientation=None, *, element=False):
+    attribute = f' tiff:Orientation="{orientation}"' if orientation is not None and not element else ""
+    contents = f"<tiff:Orientation>{orientation}</tiff:Orientation>" if element else ""
+    return (
+        '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"'
+        ' xmlns:tiff="http://ns.adobe.com/tiff/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        f'<rdf:Description rdf:about=""{attribute}>'
+        f"{contents}<dc:description>{SECRET.decode('ascii')}</dc:description>"
+        "</rdf:Description></rdf:RDF>"
+    ).encode("ascii")
+
+
+def extended_segment(packet, offset=0, end=None):
+    guid = md5(packet, usedforsecurity=False).hexdigest().upper().encode("ascii")
+    return segment(0xE1, EXTENDED_XMP + guid + struct.pack(">II", len(packet), offset)
+                   + packet[offset:end])
+
+
+def jpeg_with_xmp(orientation):
+    jpeg = encode(Image.new("RGB", (31, 19)), "JPEG")
+    return jpeg[:2] + segment(0xE1, XMP + xmp_packet(orientation)) + jpeg[2:]
+
+
+def png_with_xmp(packet, *, compressed=True):
+    info = PngImagePlugin.PngInfo()
+    info.add_itxt("XML:com.adobe.xmp", packet.decode("utf-8"), zip=compressed)
+    return encode(Image.new("RGB", (31, 19)), "PNG", pnginfo=info)
+
+
 def jpeg_fixture(**options):
     image = Image.new("RGB", (48, 40))
     image.putdata([((i * 7) % 256, (i * 11) % 256, (i * 19) % 256) for i in range(1920)])
@@ -63,8 +92,8 @@ def jpeg_fixture(**options):
     iptc = b"\x1c\x02\x50\x00\x05Alice"
     irb = b"8BIM\x04\x04\x00\x00" + struct.pack(">I", len(iptc)) + iptc
     extras = [
-        segment(0xE1, XMP + SECRET),
-        segment(0xE1, EXTENDED_XMP + b"0" * 32 + struct.pack(">II", len(SECRET), 0) + SECRET),
+        segment(0xE1, XMP + xmp_packet()),
+        extended_segment(xmp_packet()),
         segment(0xED, b"Photoshop 3.0\0" + irb),
         segment(0xEB, b"vivo: \xff\xd9 " + SECRET),
         segment(0xFE, SECRET),
@@ -76,7 +105,7 @@ def png_fixture():
     info = PngImagePlugin.PngInfo()
     info.add_text("Description", SECRET.decode("ascii"))
     info.add_text("Author", SECRET.decode("ascii"), zip=True)
-    info.add_itxt("XML:com.adobe.xmp", SECRET.decode("ascii"), zip=True)
+    info.add_itxt("XML:com.adobe.xmp", xmp_packet().decode("ascii"), zip=True)
     info.add_text("Raw profile type iptc", SECRET.decode("ascii"))
     info.add(b"vpAg", b"vivo " + SECRET)
     image = Image.new("P", (19, 15))
@@ -103,6 +132,57 @@ class CleanerTests(unittest.TestCase):
         source = self.base / name
         source.write_bytes(data)
         return source
+
+    def test_jpeg_xmp_orientation_detected_before_save(self):
+        for orientation in range(2, 9):
+            with self.subTest(orientation=orientation):
+                source = self.write("private_20260102.jpg", jpeg_with_xmp(orientation))
+                inspection = process(source)
+                self.assertEqual(inspection["status"], "inspected")
+                self.assertIn("旋转或翻转", " ".join(inspection["clean_blockers"]))
+                self.assertIsNone(process(source, clean=True)["output"])
+        self.assertFalse((self.base / "cleaned").exists())
+
+    def test_png_xmp_orientation_in_text_encodings(self):
+        packet = xmp_packet(8, element=True)
+        png = encode(Image.new("RGB", (31, 19)), "PNG")
+        profile = b"xmp\n" + str(len(packet)).encode("ascii") + b"\n" + packet.hex().encode("ascii")
+        for index, image in enumerate((
+            png_with_xmp(packet, compressed=False),
+            png_with_xmp(packet),
+            png[:33] + chunk(b"tEXt", b"XML:com.adobe.xmp\x00" + packet) + png[33:],
+            png[:33] + chunk(b"zTXt", b"XML:com.adobe.xmp\x00\x00" + zlib.compress(packet)) + png[33:],
+            png[:33] + chunk(b"tEXt", b"Raw profile type xmp\x00" + profile) + png[33:],
+        )):
+            with self.subTest(encoding=index):
+                source = self.write(f"orient-{index}.png", image)
+                result = process(source, clean=True)
+                self.assertIn("旋转或翻转", result["error"])
+                self.assertIsNone(result["output"])
+
+    def test_jpeg_reassembles_extended_xmp_before_checking_direction(self):
+        packet = xmp_packet(6, element=True)
+        split = packet.index(b"Orientation") + 4
+        jpeg = encode(Image.new("RGB", (31, 19)), "JPEG")
+        second = extended_segment(packet, split)
+        first = extended_segment(packet, 0, split)
+        for extra, issue in ((second + first, "旋转或翻转"), (second, "无法可靠确认")):
+            source = self.write("extended.jpg", jpeg[:2] + extra + jpeg[2:])
+            result = process(source, clean=True)
+            self.assertIn(issue, result["error"])
+            self.assertIsNone(result["output"])
+
+    def test_xmp_normal_direction_is_removed_and_bad_xml_is_blocked(self):
+        for name, original in (("normal.jpg", jpeg_with_xmp(1)),
+                               ("normal.png", png_with_xmp(xmp_packet(1, element=True)))):
+            source = self.write(name, original)
+            cleaned = self.assertVerified(source, process(source, clean=True))
+            self.assertNotIn(b"Orientation", cleaned)
+        for packet in (b"<broken>", xmp_packet(9), b"x" * (1024 * 1024 + 1)):
+            source = self.write("invalid.png", png_with_xmp(packet))
+            result = process(source, clean=True)
+            self.assertIn("无法可靠确认", result["error"])
+            self.assertIsNone(result["output"])
 
     def assertVerified(self, source, result, expected="cleaned", directory=None):
         self.assertEqual(result["status"], expected, result)
@@ -309,17 +389,26 @@ class CleanerTests(unittest.TestCase):
         source = self.write("same.jpg", original)
         with ThreadPoolExecutor(max_workers=3) as pool:
             results = list(pool.map(lambda _: process(source, clean=True, output_dir=self.base), range(3)))
-        self.assertEqual({r["output"] for r in results}, {"same-2.jpg", "same-3.jpg", "same-4.jpg"})
+        self.assertEqual(len({r["output"] for r in results}), 3)
         for result in results:
+            self.assertRegex(result["output"], r"^image-[0-9a-f]{16}\.jpg$")
             self.assertVerified(source, result, directory=self.base)
         self.assertEqual(sha256(source.read_bytes()).digest(), sha256(original).digest())
         self.assertFalse(list(self.base.glob("*.tmp")))
 
     def test_already_clean_copy_and_collision_safe_reports(self):
         source = self.write("clean.png", encode(Image.new("RGBA", (8, 6)), "PNG"))
-        result = process(source, clean=True)
-        self.assertEqual(self.assertVerified(source, result, expected="copied"), source.read_bytes())
+        existing = self.write("image-0000000000000000.png", b"existing")
+        with patch("screenshot_cleaner.service.token_hex", side_effect=["0" * 16, "1" * 16]):
+            result = process(source, clean=True, output_dir=self.base)
+        self.assertEqual(result["output"], "image-1111111111111111.png")
+        self.assertEqual(existing.read_bytes(), b"existing")
+        self.assertEqual(self.assertVerified(source, result, expected="copied", directory=self.base),
+                         source.read_bytes())
         report = batch_report([result], clean=True, strip_icc=False)
+        self.assertEqual(report["schema_version"], 2)
+        self.assertEqual(report["files"][0]["input"], "image-001")
+        self.assertEqual(result["input"], source.name)
         path = self.base / "前后报告.json"
         save_report(path, report)
         saved = path.read_bytes()
@@ -347,7 +436,9 @@ class CleanerTests(unittest.TestCase):
         self.assertEqual(run.returncode, 1, run.stderr)
         self.assertEqual(run.stdout, report.read_bytes())
         outcome = {entry["input"]: entry["status"] for entry in json.loads(run.stdout)["files"]}
-        self.assertEqual(outcome, {"broken.png": "error", "中文.jpg": "cleaned"})
+        self.assertEqual(outcome, {"image-001": "error", "image-002": "cleaned"})
+        self.assertNotIn("broken.png", run.stdout.decode("utf-8"))
+        self.assertNotIn(good.name, run.stdout.decode("utf-8"))
 
 
 if __name__ == "__main__":

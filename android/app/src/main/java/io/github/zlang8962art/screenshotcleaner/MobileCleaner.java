@@ -29,6 +29,7 @@ import java.nio.IntBuffer;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
+import java.util.UUID;
 
 final class MobileCleaner {
     private static final long MAX_BYTES = 64L * 1024 * 1024;
@@ -95,7 +96,7 @@ final class MobileCleaner {
                 throw new IOException("SC:Android 解码后的像素存在差异");
             }
             String format = before.getString("format");
-            Uri written = writeCopy(source, outputFolder, stagedOutput, name, format);
+            Uri written = writeCopy(source, outputFolder, stagedOutput, format);
             result.put("output", documentName(written));
         } catch (IOException exc) {
             String message = exc.getMessage();
@@ -179,15 +180,13 @@ final class MobileCleaner {
         }
     }
 
-    private Uri writeCopy(Uri source, Uri folder, File candidate, String name, String format)
+    private Uri writeCopy(Uri source, Uri folder, File candidate, String format)
             throws IOException {
         Uri parent = DocumentsContract.buildDocumentUriUsingTree(folder, DocumentsContract.getTreeDocumentId(folder));
-        int dot = name.lastIndexOf('.');
-        String stem = (dot > 0 ? name.substring(0, dot) : name).replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
-        if (stem.length() > 100) stem = stem.substring(0, 100);
         String mime = format.equals("PNG") ? "image/png" : "image/jpeg";
         String suffix = format.equals("PNG") ? ".png" : ".jpg";
-        Uri created = DocumentsContract.createDocument(resolver, parent, mime, stem + ".cleaned" + suffix);
+        String identifier = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        Uri created = DocumentsContract.createDocument(resolver, parent, mime, "image-" + identifier + suffix);
         if (created == null) throw new IOException("SC:无法创建清理副本");
         if (source.getAuthority() != null && source.getAuthority().equals(created.getAuthority())
                 && DocumentsContract.getDocumentId(source).equals(DocumentsContract.getDocumentId(created))) {

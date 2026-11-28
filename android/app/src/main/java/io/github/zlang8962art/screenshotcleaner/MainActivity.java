@@ -28,6 +28,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -231,11 +232,17 @@ public final class MainActivity extends Activity {
             }
             JSONObject complete = new JSONObject();
             try {
-                complete.put("schema_version", 1);
+                JSONArray reportRows = new JSONArray();
+                for (int index = 0; index < rows.length(); index++) {
+                    JSONObject entry = new JSONObject(rows.getJSONObject(index).toString());
+                    entry.put("input", String.format(Locale.ROOT, "image-%03d", index + 1));
+                    reportRows.put(entry);
+                }
+                complete.put("schema_version", 2);
                 complete.put("tool_version", versionName());
                 complete.put("operation", clean ? "clean" : "inspect");
                 complete.put("icc_policy", strip ? "strip" : "preserve");
-                complete.put("files", rows);
+                complete.put("files", reportRows);
             } catch (JSONException exc) {
                 throw new AssertionError(exc);
             }

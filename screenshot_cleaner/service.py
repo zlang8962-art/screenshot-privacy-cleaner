@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+from secrets import token_hex
 import tempfile
 
 from . import __version__
@@ -58,18 +59,9 @@ def _stage_write(directory, data, destinations):
 def _copy_path(source, output_dir, format_name, data):
     directory = Path(output_dir) if output_dir is not None else source.parent / "cleaned"
     directory.mkdir(parents=True, exist_ok=True)
-    suffix = source.suffix
-    if format_name == "PNG" and suffix.lower() != ".png":
-        suffix = ".png"
-    elif format_name == "JPEG" and suffix.lower() not in {".jpg", ".jpeg"}:
-        suffix = ".jpg"
-
-    def destinations():
-        yield directory / (source.stem + suffix)
-        for index in range(2, 10_001):
-            yield directory / f"{source.stem}-{index}{suffix}"
-
-    return _stage_write(directory, data, destinations())
+    suffix = ".png" if format_name == "PNG" else ".jpg"
+    destinations = (directory / f"image-{token_hex(8)}{suffix}" for _ in range(32))
+    return _stage_write(directory, data, destinations)
 
 
 def process(source, *, clean=False, output_dir=None, strip_icc=False):
@@ -131,11 +123,12 @@ def process(source, *, clean=False, output_dir=None, strip_icc=False):
 
 def batch_report(results, *, clean, strip_icc):
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "tool_version": __version__,
         "operation": "clean" if clean else "inspect",
         "icc_policy": "strip" if strip_icc else "preserve",
-        "files": results,
+        "files": [dict(row, input=f"image-{index:03d}")
+                  for index, row in enumerate(results, start=1)],
     }
 
 
