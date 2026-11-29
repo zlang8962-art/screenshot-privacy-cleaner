@@ -11,6 +11,9 @@ reports/
 *.[jJ][pP][gG]
 *.[jJ][pP][eE][gG]
 *.[pP][nN][gG]
+!/assets/jingtuxia.png
+!/android/app/src/main/res/drawable-xxxhdpi/ic_launcher_foreground.png
+!/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
 *.report.json
 .gradle/
 local.properties

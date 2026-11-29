@@ -6,18 +6,27 @@ import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.DocumentsContract;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.StyleSpan;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.Button;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import com.chaquo.python.Python;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -51,8 +60,16 @@ public final class MainActivity extends Activity {
     private Uri outputFolder;
     private boolean startAfterFolder;
     private boolean busy;
+    private JSONArray inspectionRows = new JSONArray();
+    private JSONArray inspectionOverviews = new JSONArray();
+    private int inspectionIndex;
+    private boolean showTechnical;
     private CheckBox stripIcc;
     private Button detectModeButton, cleanModeButton, selectButton, folderButton, actionButton, exportButton;
+    private Button technicalButton;
+    private Spinner inspectionPicker;
+    private LinearLayout inspectionControls, overviewPanel;
+    private ScrollView resultScroll;
     private TextView instructions, selectionText, statusText, details;
 
     @Override public void onCreate(Bundle saved) {
@@ -82,7 +99,7 @@ public final class MainActivity extends Activity {
         });
         setContentView(root);
 
-        TextView title = addText(root, "截图隐私清理", 24);
+        TextView title = addText(root, getString(R.string.app_name), 24);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         LinearLayout row = new LinearLayout(this);
         root.addView(row);
@@ -108,15 +125,40 @@ public final class MainActivity extends Activity {
         statusText = addText(root, "就绪", 14);
         if (saved != null) stripIcc.setChecked(saved.getBoolean("strip"));
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        root.addView(scroll, new LinearLayout.LayoutParams(
+        inspectionControls = new LinearLayout(this);
+        root.addView(inspectionControls);
+        inspectionPicker = new Spinner(this);
+        inspectionPicker.setContentDescription("选择要查看的检测结果");
+        inspectionControls.addView(inspectionPicker, new LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 2));
+        inspectionPicker.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                if (active == detection && position < inspectionRows.length() && position != inspectionIndex) {
+                    inspectionIndex = position;
+                    renderInspection();
+                }
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
+        technicalButton = addButton(inspectionControls, "技术详情", v -> {
+            showTechnical = !showTechnical;
+            renderInspection();
+        });
+        resultScroll = new ScrollView(this);
+        resultScroll.setFillViewport(true);
+        root.addView(resultScroll, new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        LinearLayout resultBody = new LinearLayout(this);
+        resultBody.setOrientation(LinearLayout.VERTICAL);
+        resultScroll.addView(resultBody);
+        overviewPanel = new LinearLayout(this);
+        overviewPanel.setOrientation(LinearLayout.VERTICAL);
+        resultBody.addView(overviewPanel);
         details = new TextView(this);
         details.setTextSize(15);
         details.setTextIsSelectable(true);
         details.setPadding(0, dp(12), 0, dp(12));
-        scroll.addView(details);
+        resultBody.addView(details);
         showWorkflow(active);
     }
 
@@ -164,8 +206,110 @@ public final class MainActivity extends Activity {
     private void showWorkflow(Workflow workflow) {
         active = workflow;
         statusText.setText(active.status);
-        details.setText(active.details);
+        displayResults();
         refresh();
+    }
+
+    private void displayResults() {
+        boolean hasInspection = active == detection && inspectionRows.length() > 0;
+        inspectionControls.setVisibility(hasInspection ? View.VISIBLE : View.GONE);
+        if (!hasInspection) {
+            overviewPanel.setVisibility(View.GONE);
+            details.setVisibility(View.VISIBLE);
+            details.setText(active.details);
+            return;
+        }
+        inspectionPicker.setVisibility(inspectionRows.length() > 1 ? View.VISIBLE : View.GONE);
+        ArrayList<String> names = new ArrayList<>();
+        for (int index = 0; index < inspectionRows.length(); index++) {
+            JSONObject row = inspectionRows.optJSONObject(index);
+            JSONObject view = inspectionOverviews.optJSONObject(index);
+            String hint = view == null ? "" : view.optString("list_hint");
+            names.add((index + 1) + ". " + row.optString("input") + (hint.isEmpty() ? "" : " · " + hint));
+        }
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, names);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        inspectionPicker.setAdapter(adapter);
+        inspectionPicker.setSelection(inspectionIndex);
+        renderInspection();
+    }
+
+    private LinearLayout inspectionCard(int color) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(8), dp(14), dp(8));
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(color);
+        background.setCornerRadius(dp(12));
+        card.setBackground(background);
+        LinearLayout.LayoutParams spacing = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        spacing.setMargins(0, dp(8), 0, 0);
+        overviewPanel.addView(card, spacing);
+        return card;
+    }
+
+    private void renderInspection() {
+        JSONObject row = inspectionRows.optJSONObject(inspectionIndex);
+        JSONObject view = inspectionOverviews.optJSONObject(inspectionIndex);
+        if (row == null || active != detection) return;
+        boolean technical = showTechnical || view == null;
+        technicalButton.setVisibility(view == null ? View.GONE : View.VISIBLE);
+        technicalButton.setText(technical ? "返回概览" : "技术详情");
+        overviewPanel.setVisibility(technical ? View.GONE : View.VISIBLE);
+        details.setVisibility(technical ? View.VISIBLE : View.GONE);
+        overviewPanel.removeAllViews();
+        if (technical) {
+            details.setText(formatRows(new JSONArray().put(row), false));
+        } else {
+            details.setText("");
+            String tone = view.optString("tone");
+            int cardColor = "clear".equals(tone) ? 0xffe7f4ee
+                : "error".equals(tone) ? 0xfffceced : 0xfffff2df;
+            int inkColor = "clear".equals(tone) ? 0xff155846
+                : "error".equals(tone) ? 0xff86232c : 0xff713d17;
+            LinearLayout main = inspectionCard(cardColor);
+            addText(main, row.optString("input"), 14).setTextColor(inkColor);
+            TextView headline = addText(main, view.optString("headline"), 20);
+            headline.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            headline.setTextColor(inkColor);
+            if (!view.isNull("pending")) {
+                addText(main, view.optString("facts"), 13).setTextColor(inkColor);
+                addText(main, "待清理 " + view.optInt("pending") + " 个文件块 · 保留 "
+                        + view.optInt("retained") + " 个文件块", 14).setTextColor(inkColor);
+            }
+            JSONArray notices = view.optJSONArray("notices");
+            for (int index = 0; index < notices.length(); index++) {
+                addText(main, notices.optString(index), 14).setTextColor(inkColor);
+            }
+            JSONArray sections = view.optJSONArray("sections");
+            for (int index = 0; index < sections.length(); index++) {
+                JSONObject section = sections.optJSONObject(index);
+                LinearLayout card = inspectionCard(0xffedf2f7);
+                TextView title = addText(card, section.optString("title"), 16);
+                title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+                title.setTextColor(0xff1d3550);
+                JSONArray items = section.optJSONArray("items");
+                for (int field = 0; field < items.length(); field++) {
+                    JSONObject item = items.optJSONObject(field);
+                    String label = item.optString("label");
+                    SpannableString line = new SpannableString(label + "　" + item.optString("value"));
+                    line.setSpan(new StyleSpan(Typeface.BOLD), 0, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    TextView value = addText(card, "", 14);
+                    value.setText(line);
+                    value.setTextColor(0xff182a3b);
+                    value.setTextIsSelectable(true);
+                }
+            }
+        }
+        resultScroll.scrollTo(0, 0);
+    }
+
+    private void resetInspection() {
+        inspectionRows = new JSONArray();
+        inspectionOverviews = new JSONArray();
+        inspectionIndex = 0;
+        showTechnical = false;
     }
 
     private void selectImages() {
@@ -222,6 +366,7 @@ public final class MainActivity extends Activity {
             active.report = null;
             active.status = "就绪";
             active.details = "";
+            if (active == detection) resetInspection();
             showWorkflow(active);
         } else if (request == SELECT_OUTPUT && data.getData() != null) {
             outputFolder = data.getData();
@@ -243,7 +388,9 @@ public final class MainActivity extends Activity {
         boolean strip = clean && stripIcc.isChecked();
         busy = true;
         active.report = null;
-        details.setText("");
+        active.details = "";
+        if (!clean) resetInspection();
+        displayResults();
         statusText.setText("正在处理…");
         refresh();
         MobileCleaner cleaner = new MobileCleaner(getApplicationContext());
@@ -277,15 +424,30 @@ public final class MainActivity extends Activity {
                 throw new AssertionError(exc);
             }
             final int failures = errors;
+            final JSONArray overviews = clean ? new JSONArray() : summarizeInspection(rows);
             runOnUiThread(() -> {
                 if (isDestroyed()) return;
                 active.report = complete;
                 busy = false;
-                active.details = formatRows(rows, clean);
+                if (clean) {
+                    active.details = formatRows(rows, true);
+                } else {
+                    inspectionRows = rows;
+                    inspectionOverviews = overviews;
+                }
                 active.status = "已处理 " + rows.length() + " 张，失败 " + failures + " 张";
                 showWorkflow(active);
             });
         });
+    }
+
+    private static JSONArray summarizeInspection(JSONArray rows) {
+        try {
+            return new JSONArray(Python.getInstance().getModule("mobile_bridge")
+                                 .callAttr("summarize", rows.toString()).toString());
+        } catch (RuntimeException | JSONException exc) {
+            return new JSONArray();
+        }
     }
 
     private String versionName() {
@@ -350,7 +512,8 @@ public final class MainActivity extends Activity {
             String action = block.optString("action");
             text.append("  ").append("keep".equals(action) ? "保留" : "normalize".equals(action) ? "规范化" : "移除")
                 .append("　").append(block.optString("marker")).append(" ").append(block.optString("kind"))
-                .append("　").append(block.optLong("byte_count")).append(" 字节\n");
+                .append("　").append(block.optLong("byte_count")).append(" 字节 · 偏移 ")
+                .append(block.optLong("offset")).append("\n");
             appendFields(text, "    字段　", block.optJSONArray("fields"));
         }
         appendFields(text, "  EXIF 字段　", image.optJSONArray("exif_fields_detected"));

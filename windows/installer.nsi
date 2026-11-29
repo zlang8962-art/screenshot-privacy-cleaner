@@ -1,13 +1,15 @@
 Unicode true
 !include "MUI2.nsh"
 
-Name "截图隐私清理"
+Name "净图匣"
 OutFile "${INSTALLER_OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\ScreenshotPrivacyCleaner"
 InstallDirRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ScreenshotPrivacyCleaner" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
+!define MUI_ICON "${APP_ICON}"
+!define MUI_UNICON "${APP_ICON}"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -26,9 +28,12 @@ Section
     File /oname=Tcl-Tk.txt "${TK_LICENSE}"
     SetOutPath "$INSTDIR"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
-    CreateDirectory "$SMPROGRAMS\截图隐私清理"
-    CreateShortCut "$SMPROGRAMS\截图隐私清理\截图隐私清理.lnk" "$INSTDIR\ScreenshotPrivacyCleaner.exe"
-    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ScreenshotPrivacyCleaner" "DisplayName" "截图隐私清理"
+    CreateDirectory "$SMPROGRAMS\净图匣"
+    CreateShortCut "$SMPROGRAMS\净图匣\净图匣.lnk" "$INSTDIR\ScreenshotPrivacyCleaner.exe"
+    IfFileExists "$SMPROGRAMS\净图匣\净图匣.lnk" 0 +3
+    Delete "$SMPROGRAMS\截图隐私清理\截图隐私清理.lnk"
+    RMDir "$SMPROGRAMS\截图隐私清理"
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ScreenshotPrivacyCleaner" "DisplayName" "净图匣"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ScreenshotPrivacyCleaner" "DisplayVersion" "${APP_VERSION}"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ScreenshotPrivacyCleaner" "InstallLocation" "$INSTDIR"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ScreenshotPrivacyCleaner" "UninstallString" '"$INSTDIR\Uninstall.exe"'
@@ -39,8 +44,8 @@ SectionEnd
 
 Section "Uninstall"
     SetShellVarContext current
-    Delete "$SMPROGRAMS\截图隐私清理\截图隐私清理.lnk"
-    RMDir "$SMPROGRAMS\截图隐私清理"
+    Delete "$SMPROGRAMS\净图匣\净图匣.lnk"
+    RMDir "$SMPROGRAMS\净图匣"
     Delete "$INSTDIR\ScreenshotPrivacyCleaner.exe"
     Delete "$INSTDIR\LICENSE.txt"
     Delete "$INSTDIR\THIRD-PARTY-NOTICES.md"

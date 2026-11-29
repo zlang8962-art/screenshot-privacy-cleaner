@@ -5,6 +5,11 @@ from pathlib import Path
 
 from screenshot_cleaner.containers import ImageError, MAX_BYTES, parse
 from screenshot_cleaner.metadata import readable_values
+from screenshot_cleaner.overview import inspection_overview
+
+
+def summarize(rows_json):
+    return json.dumps([inspection_overview(row) for row in json.loads(rows_json)], ensure_ascii=False)
 
 
 def inspect(input_path, output_path, clean, strip_icc, local_details=False):

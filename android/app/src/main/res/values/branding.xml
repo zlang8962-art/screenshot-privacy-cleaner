@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">净图匣</string>
+    <color name="launcher_background">#081B42</color>
+</resources>

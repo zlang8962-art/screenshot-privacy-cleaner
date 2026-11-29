@@ -132,20 +132,27 @@ final class MobileCleaner {
         ExifInterface exif = new ExifInterface(image);
         JSONArray values = row.getJSONObject("local_values").getJSONArray("before");
         for (String tag : EXIF_NAMES) {
-            if (exif.hasAttribute(tag)) appendExifAttribute(exif, names, values, tag);
+            if (hasStoredAttribute(exif, tag)) appendExifAttribute(exif, names, values, tag);
         }
-        if (exif.hasAttribute("GPSLatitude") || exif.hasAttribute("GPSLongitude")) {
+        if (hasStoredAttribute(exif, "GPSLatitude") || hasStoredAttribute(exif, "GPSLongitude")) {
             names.put("GPSInfo");
         }
         if (exif.hasAttribute(ExifInterface.TAG_ORIENTATION)) {
-            appendExifAttribute(exif, names, values, ExifInterface.TAG_ORIENTATION);
+            boolean stored = hasStoredAttribute(exif, ExifInterface.TAG_ORIENTATION);
+            if (stored) appendExifAttribute(exif, names, values, ExifInterface.TAG_ORIENTATION);
             int orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, -1);
             if (orientation == 0) {
-                row.getJSONArray("notes").put("EXIF 方向值 0 未定义旋转或翻转");
+                if (stored) row.getJSONArray("notes").put("EXIF 方向值 0 未定义旋转或翻转");
             } else if (orientation != ExifInterface.ORIENTATION_NORMAL) {
                 blockers.put("EXIF 方向不是默认值，移除可能改变显示方向");
             }
         }
+    }
+
+    private static boolean hasStoredAttribute(ExifInterface exif, String tag) {
+        // AndroidX also supplies compatibility defaults without offsets into the file.
+        long[] range = exif.getAttributeRange(tag);
+        return range != null && range[0] >= 0 && range[1] > 0;
     }
 
     private static void appendExifAttribute(ExifInterface exif, JSONArray names, JSONArray values,

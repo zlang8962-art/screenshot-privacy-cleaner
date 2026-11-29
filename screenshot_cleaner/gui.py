@@ -1,10 +1,13 @@
 """Small desktop front end for the same processing service used by the CLI."""
 
 from queue import Empty, Queue
+from pathlib import Path
 from threading import Thread
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from . import APP_NAME
+from .overview import inspection_overview
 from .service import batch_report, inputs, process, save_report
 
 STATUS = {"inspected": "已检测", "cleaned": "已清理", "copied": "副本已验证", "error": "未输出"}
@@ -13,13 +16,17 @@ ACTIONS = {"remove": "移除", "normalize": "规范化", "keep": "保留"}
 
 class Window:
     def __init__(self, root):
-        root.title("截图隐私清理")
-        root.geometry("850x620")
+        root.title(APP_NAME)
+        logo = Path(__file__).resolve().parents[1] / "assets" / "jingtuxia.png"
+        if logo.is_file():
+            self.icon = tk.PhotoImage(master=root, file=str(logo))
+            root.iconphoto(True, self.icon)
+        root.geometry("920x660")
         root.minsize(640, 480)
         root.protocol("WM_DELETE_WINDOW", self.close)
         outer = ttk.Frame(root, padding=16)
         outer.pack(fill="both", expand=True)
-        ttk.Label(outer, text="截图隐私清理", font=("Microsoft YaHei UI", 19, "bold")).pack(anchor="w")
+        ttk.Label(outer, text=APP_NAME, font=("Microsoft YaHei UI", 19, "bold")).pack(anchor="w")
         tabs = ttk.Notebook(outer)
         tabs.pack(fill="both", expand=True, pady=(10, 0))
         self.workflows = []
@@ -83,12 +90,14 @@ class Workflow:
         panes = ttk.Panedwindow(page, orient="vertical")
         panes.pack(fill="both", expand=True)
         table_box = ttk.Frame(panes)
-        columns = ("file", "state", "output") if clean else ("file", "state")
+        columns = ("file", "state", "output") if clean else ("file", "state", "found")
         self.table = ttk.Treeview(table_box, columns=columns,
                                   show="headings", selectmode="browse", height=6)
         headings = [("file", "原图文件" if clean else "所选文件", 255), ("state", "结果", 120)]
         if clean:
             headings.append(("output", "副本文件", 255))
+        else:
+            headings.append(("found", "发现的信息", 270))
         for name, label, width in headings:
             self.table.heading(name, text=label)
             self.table.column(name, width=width, stretch=name != "state")
@@ -96,12 +105,33 @@ class Workflow:
         self._scroll(table_box, self.table)
         panes.add(table_box, weight=1)
 
-        details_box = ttk.Frame(panes)
+        result_panel = ttk.Frame(panes)
+        details_box = result_panel
+        if not clean:
+            self.result_views = ttk.Notebook(result_panel)
+            self.result_views.pack(fill="both", expand=True)
+            overview_box = ttk.Frame(self.result_views)
+            details_box = ttk.Frame(self.result_views)
+            self.result_views.add(overview_box, text="概览")
+            self.result_views.add(details_box, text="技术详情")
+            self.overview = tk.Text(overview_box, height=14, wrap="word", state="disabled",
+                                    font=("Microsoft YaHei UI", 11), padx=20, pady=12,
+                                    background="#f5f7fa", foreground="#1b2a38", relief="flat")
+            self.overview.tag_configure("facts", foreground="#4b5d70", spacing3=7)
+            self.overview.tag_configure("counts", foreground="#4b5d70", spacing3=8)
+            self.overview.tag_configure("section", font=("Microsoft YaHei UI", 11, "bold"),
+                                        foreground="#243e57", background="#e6edf5", spacing1=11, spacing3=5)
+            self.overview.tag_configure("label", font=("Microsoft YaHei UI", 11, "bold"),
+                                        foreground="#243e57", lmargin1=10, lmargin2=10)
+            for tone, color in (("clear", "#126246"), ("attention", "#854318"), ("error", "#9a2a2d")):
+                self.overview.tag_configure(tone, foreground=color,
+                                            font=("Microsoft YaHei UI", 15, "bold"), spacing3=5)
+            self._scroll(overview_box, self.overview)
         self.details = tk.Text(details_box, height=12, wrap="word", state="disabled",
                                font=("Microsoft YaHei UI", 10), padx=10, pady=8)
         self._scroll(details_box, self.details)
-        panes.add(details_box, weight=2)
-        self.set_details("选中一条结果查看详细信息。")
+        panes.add(result_panel, weight=3)
+        self.reset_result_view("选择图片后开始检测。" if not clean else "选中一条结果查看详细信息。")
         ttk.Label(page, textvariable=self.status).pack(anchor="w", pady=(7, 0))
 
     @staticmethod
@@ -116,6 +146,34 @@ class Workflow:
         self.details.delete("1.0", "end")
         self.details.insert("1.0", text)
         self.details.configure(state="disabled")
+
+    def reset_result_view(self, text):
+        self.set_details(text)
+        if not self.clean:
+            self.overview.configure(state="normal")
+            self.overview.delete("1.0", "end")
+            self.overview.insert("end", text)
+            self.overview.configure(state="disabled")
+            self.result_views.select(0)
+
+    def show_overview(self, row):
+        view = inspection_overview(row)
+        text = self.overview
+        text.configure(state="normal")
+        text.delete("1.0", "end")
+        text.insert("end", view["headline"] + "\n", view["tone"])
+        if view["facts"]:
+            text.insert("end", view["facts"] + "\n", "facts")
+            text.insert("end", f"待清理 {view['pending']} 个文件块  ·  保留 {view['retained']} 个文件块\n", "counts")
+        for notice in view["notices"]:
+            text.insert("end", notice + "\n", "facts")
+        for section in view["sections"]:
+            text.insert("end", "  " + section["title"] + "\n", "section")
+            for item in section["items"]:
+                text.insert("end", item["label"] + "　", "label")
+                text.insert("end", item["value"] + "\n")
+        text.yview_moveto(0)
+        text.configure(state="disabled")
 
     def choose_files(self):
         title = "选择要清理的原图" if self.clean else "选择要检测的图片"
@@ -135,7 +193,7 @@ class Workflow:
         self.results.clear()
         self.report = None
         self.table.delete(*self.table.get_children())
-        self.set_details("选中一条结果查看详细信息。")
+        self.reset_result_view("点击「清理并验证」。" if self.clean else "点击「开始检测」。")
         self.save.configure(state="disabled")
         self.status.set("就绪")
 
@@ -150,13 +208,13 @@ class Workflow:
             messagebox.showinfo("正在处理", "请等待当前批次处理完。", parent=self.root)
             return
         if not self.paths:
-            messagebox.showinfo("截图隐私清理", "请先选择图片或文件夹。", parent=self.root)
+            messagebox.showinfo(APP_NAME, "请先选择图片或文件夹。", parent=self.root)
             return
         self.busy = True
         self.results.clear()
         self.report = None
         self.table.delete(*self.table.get_children())
-        self.set_details("")
+        self.reset_result_view("")
         self.save.configure(state="disabled")
         for button in self.controls:
             button.configure(state="disabled")
@@ -191,6 +249,12 @@ class Workflow:
             cells = (value["input"], STATUS[value["status"]])
             if self.clean:
                 cells += (value["output"] or "—",)
+            else:
+                view = inspection_overview(value)
+                state = {"error": "检测未完成", "clear": "无待清理项",
+                         "attention": "暂不可清理" if value.get("clean_blockers") else
+                         f"{view['pending']} 个待清理块"}[view["tone"]]
+                cells = (value["input"], state, view["list_hint"] or "—")
             self.table.insert("", "end", iid=index, values=cells)
             if index == "0":
                 self.table.selection_set(index)
@@ -228,6 +292,8 @@ class Workflow:
         if not selected:
             return
         result = self.results[int(selected[0])]
+        if not self.clean:
+            self.show_overview(result)
         lines = [f"{result['input']}　·　{STATUS[result['status']]}"]
         if result.get("error"):
             lines.append(result["error"])
@@ -243,7 +309,7 @@ class Workflow:
             for block in image["blocks"]:
                 hint = "　含 vivo 相关明文线索" if block["vivo_text_hint"] else ""
                 lines.append(f"  {ACTIONS[block['action']]}　{block['marker']} · {block['kind']}　"
-                             f"{block['byte_count']:,} 字节{hint}")
+                             f"{block['byte_count']:,} 字节 · 偏移 {block['offset']:,}{hint}")
                 if block.get("fields"):
                     lines.append("    字段　" + "、".join(block["fields"]))
             if not image["blocks"]:
