@@ -81,6 +81,10 @@ class Container:
             "width": self.size[0],
             "height": self.size[1],
             "bytes": size_bytes,
+            "metadata_summary": {
+                "to_remove_or_normalize": len(self.edits),
+                "retained": len(self.blocks) - len(self.edits),
+            },
             "blocks": reported_blocks,
         }
 
@@ -183,23 +187,26 @@ def _jpeg_scan_end(data, pos):
     raise ImageError("JPEG 扫描数据缺少结束标记")
 
 
-def _vivo_screenshot_fields(tail):
+def vivo_screenshot_metadata(tail):
     if tail[:5] != b"vivo{":
-        return ()
+        return {}
     candidate, delimiter, _ = bytes(tail[4:4 + VIVO_JSON_LIMIT]).partition(b"\0")
     if not delimiter:
-        return ()
+        return {}
     try:
         metadata = json.loads(candidate)
     except (ValueError, RecursionError):
-        return ()
+        return {}
     if not isinstance(metadata, dict):
-        return ()
+        return {}
     names = [VIVO_SCREENSHOT_PREFIX + key for key in VIVO_SCREENSHOT_KEYS]
     detected = tuple(name for name in names if isinstance(metadata.get(name), str))
     if VIVO_SCREENSHOT_PREFIX + "scene" not in detected or len(detected) < 2:
-        return ()
-    return detected + ("version",) if type(metadata.get("version")) is int else detected
+        return {}
+    fields = {name: metadata[name] for name in detected}
+    if type(metadata.get("version")) is int:
+        fields["version"] = metadata["version"]
+    return fields
 
 
 def _parse_jpeg(data, strip_icc):
@@ -225,7 +232,7 @@ def _parse_jpeg(data, strip_icc):
             result.image_digest = digest.digest()
             if offset < len(data):
                 tail = view[offset:]
-                fields = _vivo_screenshot_fields(tail)
+                fields = tuple(vivo_screenshot_metadata(tail))
                 kind = "vivo screenshot trailer" if fields else "Trailer"
                 result.record("EOI+", kind, offset, len(data), tail, fields=fields)
             orientation.finish()

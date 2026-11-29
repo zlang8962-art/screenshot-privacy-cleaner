@@ -4,9 +4,10 @@ import json
 from pathlib import Path
 
 from screenshot_cleaner.containers import ImageError, MAX_BYTES, parse
+from screenshot_cleaner.metadata import readable_values
 
 
-def inspect(input_path, output_path, clean, strip_icc):
+def inspect(input_path, output_path, clean, strip_icc, local_details=False):
     result = {"status": "error", "output": None, "before": None, "after": None,
               "verification": None, "clean_blockers": [], "notes": []}
     try:
@@ -14,6 +15,8 @@ def inspect(input_path, output_path, clean, strip_icc):
             data = source.read(MAX_BYTES + 1)
         before = parse(data, strip_icc=strip_icc)
         result["before"] = before.report(len(data))
+        if local_details:
+            result["local_values"] = {"before": readable_values(data, before)}
         result["clean_blockers"] = sorted(before.blockers)
         result["exif_count"] = len(before.exif_spans)
         if not clean:
@@ -22,6 +25,8 @@ def inspect(input_path, output_path, clean, strip_icc):
             candidate = before.cleaned_bytes(data)
             after = parse(candidate, strip_icc=strip_icc)
             result["after"] = after.report(len(candidate))
+            if local_details:
+                result["local_values"]["after"] = readable_values(candidate, after)
             verified = {
                 "decoded_input": False,
                 "decoded_output": False,

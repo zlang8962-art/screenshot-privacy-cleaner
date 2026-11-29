@@ -8,6 +8,7 @@ import tempfile
 
 from . import __version__
 from .containers import ImageError, MAX_BYTES, parse
+from .metadata import readable_values
 from .verify import exif_fields, pixel_digest
 
 EXTENSIONS = {".jpg", ".jpeg", ".png"}
@@ -64,7 +65,7 @@ def _copy_path(source, output_dir, format_name, data):
     return _stage_write(directory, data, destinations)
 
 
-def process(source, *, clean=False, output_dir=None, strip_icc=False):
+def process(source, *, clean=False, output_dir=None, strip_icc=False, local_details=False):
     source = Path(source)
     result = {"input": source.name, "status": "error", "output": None,
               "before": None, "after": None, "verification": None}
@@ -76,7 +77,10 @@ def process(source, *, clean=False, output_dir=None, strip_icc=False):
             data = handle.read(MAX_BYTES + 1)
         before = parse(data, strip_icc=strip_icc)
         result["before"] = before.report(len(data))
-        names, exif_blockers, notes = exif_fields(data, before)
+        values = readable_values(data, before) if local_details else None
+        if local_details:
+            result["local_values"] = {"before": values}
+        names, exif_blockers, notes = exif_fields(data, before, values=values)
         result["before"]["exif_fields_detected"] = names
         result["clean_blockers"] = sorted(before.blockers | set(exif_blockers))
         result["notes"] = notes
@@ -89,7 +93,10 @@ def process(source, *, clean=False, output_dir=None, strip_icc=False):
         cleaned = before.cleaned_bytes(data)
         after = parse(cleaned, strip_icc=strip_icc)
         result["after"] = after.report(len(cleaned))
-        residual_fields, _, _ = exif_fields(cleaned, after)
+        values = readable_values(cleaned, after) if local_details else None
+        if local_details:
+            result["local_values"]["after"] = values
+        residual_fields, _, _ = exif_fields(cleaned, after, values=values)
         result["after"]["exif_fields_detected"] = residual_fields
         verification = {
             "decoded_input": False,
@@ -122,13 +129,17 @@ def process(source, *, clean=False, output_dir=None, strip_icc=False):
 
 
 def batch_report(results, *, clean, strip_icc):
+    files = []
+    for index, row in enumerate(results, start=1):
+        entry = dict(row, input=f"image-{index:03d}")
+        entry.pop("local_values", None)
+        files.append(entry)
     return {
         "schema_version": 2,
         "tool_version": __version__,
         "operation": "clean" if clean else "inspect",
         "icc_policy": "strip" if strip_icc else "preserve",
-        "files": [dict(row, input=f"image-{index:03d}")
-                  for index, row in enumerate(results, start=1)],
+        "files": files,
     }
 
 

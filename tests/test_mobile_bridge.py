@@ -57,3 +57,21 @@ class MobileBridgeTests(unittest.TestCase):
                 self.assertEqual(outcome["status"], "error")
                 self.assertEqual(outcome["clean_blockers"], inspection["clean_blockers"])
                 self.assertFalse(candidate.exists())
+
+    def test_same_mobile_detection_lists_values_and_checks_saved_candidate(self):
+        for data, name in ((jpeg_fixture(), "JPEG 注释"), (png_fixture(), "PNG Description")):
+            with self.subTest(name=name), TemporaryDirectory() as temp:
+                source, candidate = (Path(temp) / name for name in ("original", "copy"))
+                source.write_bytes(data)
+                before = json.loads(bridge.inspect(str(source), "", False, False, True))
+                fields = {item["name"]: item["value"] for item in before["local_values"]["before"]}
+                self.assertEqual(fields[name], SECRET.decode("ascii"))
+                self.assertGreater(before["before"]["metadata_summary"]["to_remove_or_normalize"], 0)
+                self.assertFalse(candidate.exists())
+                cleaned = json.loads(bridge.inspect(str(source), str(candidate), True, False, True))
+                self.assertEqual(cleaned["status"], "cleaned")
+                after = json.loads(bridge.inspect(str(candidate), "", False, False, True))
+                self.assertEqual(after["before"], cleaned["after"])
+                self.assertEqual(after["before"]["metadata_summary"]["to_remove_or_normalize"], 0)
+                self.assertEqual(after["local_values"]["before"], [])
+                self.assertEqual(source.read_bytes(), data)

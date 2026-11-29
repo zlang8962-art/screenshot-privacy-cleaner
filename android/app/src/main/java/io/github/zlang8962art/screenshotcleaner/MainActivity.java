@@ -37,21 +37,32 @@ public final class MainActivity extends Activity {
     private static final int SELECT_OUTPUT = 2;
     private static final int EXPORT_REPORT = 3;
 
+    private static final class Workflow {
+        final LinkedHashSet<Uri> selected = new LinkedHashSet<>();
+        JSONObject report;
+        String details = "";
+        String status = "就绪";
+    }
+
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private final LinkedHashSet<Uri> selected = new LinkedHashSet<>();
+    private final Workflow detection = new Workflow();
+    private final Workflow cleanup = new Workflow();
+    private Workflow active = detection;
     private Uri outputFolder;
     private boolean startAfterFolder;
     private boolean busy;
     private CheckBox stripIcc;
-    private Button selectButton, folderButton, inspectButton, cleanButton, exportButton;
-    private TextView selectionText, statusText, details;
-    private JSONObject report;
+    private Button detectModeButton, cleanModeButton, selectButton, folderButton, actionButton, exportButton;
+    private TextView instructions, selectionText, statusText, details;
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         if (saved != null) {
-            ArrayList<Uri> restored = saved.getParcelableArrayList("selected");
-            if (restored != null) selected.addAll(restored);
+            ArrayList<Uri> detected = saved.getParcelableArrayList("detectionSelection");
+            ArrayList<Uri> cleaned = saved.getParcelableArrayList("cleanupSelection");
+            if (detected != null) detection.selected.addAll(detected);
+            if (cleaned != null) cleanup.selected.addAll(cleaned);
+            if (saved.getBoolean("cleanMode")) active = cleanup;
             outputFolder = saved.getParcelable("output");
             startAfterFolder = saved.getBoolean("pending");
         }
@@ -73,18 +84,20 @@ public final class MainActivity extends Activity {
 
         TextView title = addText(root, "截图隐私清理", 24);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        addText(root, "在本机处理 JPEG 和 PNG，像素验证通过后保存副本。", 14);
-
         LinearLayout row = new LinearLayout(this);
+        root.addView(row);
+        detectModeButton = addButton(row, "检测", v -> showWorkflow(detection));
+        cleanModeButton = addButton(row, "清理", v -> showWorkflow(cleanup));
+        instructions = addText(root, "", 14);
+        row = new LinearLayout(this);
         root.addView(row);
         selectButton = addButton(row, "选择图片", v -> selectImages());
         folderButton = addButton(row, "输出文件夹", v -> selectOutput(false));
         row = new LinearLayout(this);
         root.addView(row);
-        inspectButton = addButton(row, "仅检测", v -> start(false));
-        cleanButton = addButton(row, "清理并验证", v -> {
-            if (outputFolder == null) selectOutput(true);
-            else start(true);
+        actionButton = addButton(row, "", v -> {
+            if (active == cleanup && outputFolder == null) selectOutput(true);
+            else start();
         });
         exportButton = addButton(row, "导出报告", v -> chooseReport());
 
@@ -104,7 +117,7 @@ public final class MainActivity extends Activity {
         details.setTextIsSelectable(true);
         details.setPadding(0, dp(12), 0, dp(12));
         scroll.addView(details);
-        refresh();
+        showWorkflow(active);
     }
 
     private int dp(int value) {
@@ -130,15 +143,29 @@ public final class MainActivity extends Activity {
     }
 
     private void refresh() {
+        boolean clean = active == cleanup;
+        detectModeButton.setEnabled(!busy && clean);
+        cleanModeButton.setEnabled(!busy && !clean);
+        instructions.setText(clean ? "选取 JPEG / PNG，验证通过后保存清理副本。"
+                                  : "选取原图或已保存的副本，查看文件中能识别的信息。");
         selectButton.setEnabled(!busy);
+        folderButton.setVisibility(clean ? View.VISIBLE : View.GONE);
         folderButton.setEnabled(!busy);
-        inspectButton.setEnabled(!busy && !selected.isEmpty());
-        cleanButton.setEnabled(!busy && !selected.isEmpty());
-        exportButton.setEnabled(!busy && report != null);
+        actionButton.setText(clean ? "清理并验证" : "开始检测");
+        actionButton.setEnabled(!busy && !active.selected.isEmpty());
+        exportButton.setEnabled(!busy && active.report != null);
+        stripIcc.setVisibility(clean ? View.VISIBLE : View.GONE);
         stripIcc.setEnabled(!busy);
         String folder = outputFolder == null ? "未选输出文件夹"
             : "输出到 " + DocumentsContract.getTreeDocumentId(outputFolder);
-        selectionText.setText("已选 " + selected.size() + " 张图片 · " + folder);
+        selectionText.setText("已选 " + active.selected.size() + " 张图片" + (clean ? " · " + folder : ""));
+    }
+
+    private void showWorkflow(Workflow workflow) {
+        active = workflow;
+        statusText.setText(active.status);
+        details.setText(active.details);
+        refresh();
     }
 
     private void selectImages() {
@@ -182,38 +209,40 @@ public final class MainActivity extends Activity {
             return;
         }
         if (request == SELECT_IMAGES) {
-            selected.clear();
+            active.selected.clear();
             ClipData items = data.getClipData();
             if (items != null) {
                 for (int index = 0; index < items.getItemCount(); index++) {
                     Uri uri = items.getItemAt(index).getUri();
-                    if (uri != null) selected.add(uri);
+                    if (uri != null) active.selected.add(uri);
                 }
             } else if (data.getData() != null) {
-                selected.add(data.getData());
+                active.selected.add(data.getData());
             }
-            report = null;
-            statusText.setText("就绪");
-            details.setText("");
+            active.report = null;
+            active.status = "就绪";
+            active.details = "";
+            showWorkflow(active);
         } else if (request == SELECT_OUTPUT && data.getData() != null) {
             outputFolder = data.getData();
             if (startAfterFolder) {
                 startAfterFolder = false;
-                start(true);
+                start();
             }
-        } else if (request == EXPORT_REPORT && data.getData() != null && report != null) {
+        } else if (request == EXPORT_REPORT && data.getData() != null && active.report != null) {
             exportReport(data.getData());
         }
         refresh();
     }
 
-    private void start(boolean clean) {
-        if (busy || selected.isEmpty() || (clean && outputFolder == null)) return;
-        ArrayList<Uri> inputs = new ArrayList<>(selected);
+    private void start() {
+        boolean clean = active == cleanup;
+        if (busy || active.selected.isEmpty() || (clean && outputFolder == null)) return;
+        ArrayList<Uri> inputs = new ArrayList<>(active.selected);
         Uri folder = outputFolder;
-        boolean strip = stripIcc.isChecked();
+        boolean strip = clean && stripIcc.isChecked();
         busy = true;
-        report = null;
+        active.report = null;
         details.setText("");
         statusText.setText("正在处理…");
         refresh();
@@ -236,6 +265,7 @@ public final class MainActivity extends Activity {
                 for (int index = 0; index < rows.length(); index++) {
                     JSONObject entry = new JSONObject(rows.getJSONObject(index).toString());
                     entry.put("input", String.format(Locale.ROOT, "image-%03d", index + 1));
+                    entry.remove("local_values");
                     reportRows.put(entry);
                 }
                 complete.put("schema_version", 2);
@@ -249,11 +279,11 @@ public final class MainActivity extends Activity {
             final int failures = errors;
             runOnUiThread(() -> {
                 if (isDestroyed()) return;
-                report = complete;
+                active.report = complete;
                 busy = false;
-                details.setText(formatRows(rows));
-                statusText.setText("已处理 " + rows.length() + " 张，失败 " + failures + " 张");
-                refresh();
+                active.details = formatRows(rows, clean);
+                active.status = "已处理 " + rows.length() + " 张，失败 " + failures + " 张";
+                showWorkflow(active);
             });
         });
     }
@@ -270,14 +300,14 @@ public final class MainActivity extends Activity {
     private void exportReport(Uri path) {
         try (OutputStream stream = getContentResolver().openOutputStream(path, "w")) {
             if (stream == null) throw new IOException();
-            stream.write((report.toString(2) + "\n").getBytes(StandardCharsets.UTF_8));
+            stream.write((active.report.toString(2) + "\n").getBytes(StandardCharsets.UTF_8));
             Toast.makeText(this, "已导出报告", Toast.LENGTH_SHORT).show();
         } catch (IOException | JSONException | RuntimeException exc) {
             Toast.makeText(this, "无法导出报告，请检查所选位置", Toast.LENGTH_LONG).show();
         }
     }
 
-    private static String formatRows(JSONArray rows) {
+    private static String formatRows(JSONArray rows, boolean clean) {
         StringBuilder text = new StringBuilder();
         for (int i = 0; i < rows.length(); i++) {
             JSONObject row = rows.optJSONObject(i);
@@ -290,8 +320,11 @@ public final class MainActivity extends Activity {
             } else {
                 text.append("已验证　").append(row.optString("output")).append("\n");
             }
-            appendImage(text, row.optJSONObject("before"), "原图");
-            appendImage(text, row.optJSONObject("after"), "清理后");
+            JSONObject values = row.optJSONObject("local_values");
+            appendImage(text, row.optJSONObject("before"), clean ? "原图" : "所选图片",
+                        values == null ? null : values.optJSONArray("before"));
+            appendImage(text, row.optJSONObject("after"), row.isNull("output") ? "候选副本" : "已保存副本",
+                        values == null ? null : values.optJSONArray("after"));
             JSONObject checks = row.optJSONObject("verification");
             if (checks != null && !"error".equals(state)) text.append("解码、像素和附加数据复核通过\n");
             appendStrings(text, row.optJSONArray("clean_blockers"));
@@ -301,11 +334,16 @@ public final class MainActivity extends Activity {
         return text.toString();
     }
 
-    private static void appendImage(StringBuilder text, JSONObject image, String title) {
+    private static void appendImage(StringBuilder text, JSONObject image, String title, JSONArray values) {
         if (image == null) return;
         text.append(title).append("　").append(image.optString("format")).append("　")
             .append(image.optInt("width")).append(" × ").append(image.optInt("height")).append("　")
             .append(image.optLong("bytes")).append(" 字节\n");
+        JSONObject summary = image.optJSONObject("metadata_summary");
+        if (summary != null) {
+            text.append("待移除或规范化 ").append(summary.optInt("to_remove_or_normalize"))
+                .append(" 项 · 保留 ").append(summary.optInt("retained")).append(" 项\n");
+        }
         JSONArray blocks = image.optJSONArray("blocks");
         for (int i = 0; blocks != null && i < blocks.length(); i++) {
             JSONObject block = blocks.optJSONObject(i);
@@ -316,6 +354,14 @@ public final class MainActivity extends Activity {
             appendFields(text, "    字段　", block.optJSONArray("fields"));
         }
         appendFields(text, "  EXIF 字段　", image.optJSONArray("exif_fields_detected"));
+        if (values != null && values.length() > 0) {
+            text.append("  可读取的值（仅本机显示）\n");
+            for (int index = 0; index < values.length(); index++) {
+                JSONObject item = values.optJSONObject(index);
+                text.append("    ").append(item.optString("name")).append("　")
+                    .append(item.optString("value")).append("\n");
+            }
+        }
     }
 
     private static void appendFields(StringBuilder text, String label, JSONArray values) {
@@ -335,7 +381,9 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
-        state.putParcelableArrayList("selected", new ArrayList<>(selected));
+        state.putParcelableArrayList("detectionSelection", new ArrayList<>(detection.selected));
+        state.putParcelableArrayList("cleanupSelection", new ArrayList<>(cleanup.selected));
+        state.putBoolean("cleanMode", active == cleanup);
         state.putParcelable("output", outputFolder);
         state.putBoolean("pending", startAfterFolder);
         state.putBoolean("strip", stripIcc.isChecked());

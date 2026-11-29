@@ -6,9 +6,10 @@ import struct
 import warnings
 import zlib
 
-from PIL import Image, ImageFile
+from PIL import ExifTags, Image, ImageFile
 
 from .containers import ImageError
+from .metadata import MAX_VALUES, text_value
 
 IFD_FIELDS = {
     0x010E: "ImageDescription", 0x010F: "Make", 0x0110: "Model",
@@ -24,8 +25,8 @@ EXIF_FIELDS = {
 }
 
 
-def exif_fields(data, container):
-    """Report field names only and flag changes to how a viewer rotates the image."""
+def exif_fields(data, container, *, values=None):
+    """Report field names and display readable values when requested by the GUI."""
     names, blockers, notes = set(), set(), set()
     for start, end in container.exif_spans:
         exif = Image.Exif()
@@ -41,11 +42,32 @@ def exif_fields(data, container):
                 names.update(IFD_FIELDS[tag] for tag in exif if tag in IFD_FIELDS)
                 nested = exif.get_ifd(0x8769) if 0x8769 in exif else {}
                 names.update(EXIF_FIELDS[tag] for tag in nested if tag in EXIF_FIELDS)
+                if values is not None:
+                    append_exif_values(values, exif, ExifTags.TAGS)
+                    append_exif_values(values, nested, ExifTags.TAGS)
+                    gps = exif.get_ifd(0x8825) if 0x8825 in exif else {}
+                    append_exif_values(values, gps, ExifTags.GPSTAGS)
             except (OSError, ValueError, TypeError, SyntaxError, IndexError, KeyError, struct.error):
                 notes.add("部分 EXIF 无法解析，字段清单可能不完整")
             if caught:
                 notes.add("部分 EXIF 无法解析，字段清单可能不完整")
     return sorted(names), sorted(blockers), sorted(notes)
+
+
+def append_exif_values(values, tags, tag_names):
+    for tag in tags:
+        if tag in {0x8769, 0x8825, 0xA005}:
+            continue
+        if len(values) >= MAX_VALUES:
+            if len(values) == MAX_VALUES:
+                values.append({"name": "显示上限", "value": "其余字段请参考附加块列表"})
+            return
+        try:
+            value = text_value(tags[tag])
+        except (KeyError, ValueError, TypeError, IndexError, struct.error):
+            value = "字段值无法解析"
+        name = tag_names.get(tag, f"标签 0x{tag:04X}")
+        values.append({"name": f"EXIF {name}", "value": value})
 
 
 def pixel_digest(data, container):

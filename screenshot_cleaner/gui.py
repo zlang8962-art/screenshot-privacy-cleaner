@@ -13,7 +13,37 @@ ACTIONS = {"remove": "移除", "normalize": "规范化", "keep": "保留"}
 
 class Window:
     def __init__(self, root):
+        root.title("截图隐私清理")
+        root.geometry("850x620")
+        root.minsize(640, 480)
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        outer = ttk.Frame(root, padding=16)
+        outer.pack(fill="both", expand=True)
+        ttk.Label(outer, text="截图隐私清理", font=("Microsoft YaHei UI", 19, "bold")).pack(anchor="w")
+        tabs = ttk.Notebook(outer)
+        tabs.pack(fill="both", expand=True, pady=(10, 0))
+        self.workflows = []
+        for label, clean in (("检测", False), ("清理", True)):
+            page = ttk.Frame(tabs, padding=12)
+            tabs.add(page, text=label)
+            self.workflows.append(Workflow(root, page, clean, self.processing))
         self.root = root
+
+    def processing(self):
+        return any(workflow.busy for workflow in self.workflows)
+
+    def close(self):
+        if self.processing():
+            messagebox.showinfo("正在处理", "请等待当前批次处理完再关闭窗口。", parent=self.root)
+        else:
+            self.root.destroy()
+
+
+class Workflow:
+    def __init__(self, root, page, clean, processing):
+        self.root = root
+        self.clean = clean
+        self.processing = processing
         self.paths = ()
         self.output_dir = ""
         self.events = Queue()
@@ -25,40 +55,41 @@ class Window:
         self.destination = tk.StringVar(root, "输出位置　原图旁的 cleaned 文件夹")
         self.status = tk.StringVar(root, "就绪")
 
-        root.title("截图隐私清理")
-        root.geometry("850x620")
-        root.minsize(640, 480)
-        root.protocol("WM_DELETE_WINDOW", self.close)
-        outer = ttk.Frame(root, padding=16)
-        outer.pack(fill="both", expand=True)
-        ttk.Label(outer, text="截图隐私清理", font=("Microsoft YaHei UI", 19, "bold")).pack(anchor="w")
-        ttk.Label(outer, text="离线检测 JPEG / PNG 元数据，验证通过后保存副本。").pack(anchor="w", pady=(4, 12))
+        instructions = ("选取 JPEG / PNG，验证通过后保存清理副本。" if clean else
+                        "选取原图或已保存的副本，查看文件中能识别的信息。")
+        ttk.Label(page, text=instructions).pack(anchor="w", pady=(0, 8))
 
-        toolbar = ttk.Frame(outer)
+        toolbar = ttk.Frame(page)
         toolbar.pack(fill="x")
         self.controls = []
-        for label, handler in (("选择图片", self.choose_files), ("选择文件夹", self.choose_folder),
-                               ("输出位置", self.choose_output), ("仅检测", lambda: self.start(False)),
-                               ("清理并验证", lambda: self.start(True))):
+        commands = [("选择图片", self.choose_files), ("选择文件夹", self.choose_folder)]
+        if clean:
+            commands.append(("输出位置", self.choose_output))
+        commands.append(("清理并验证" if clean else "开始检测", self.start))
+        for label, handler in commands:
             button = ttk.Button(toolbar, text=label, command=handler)
             button.pack(side="left", padx=(0, 6))
             self.controls.append(button)
         self.save = ttk.Button(toolbar, text="导出报告", command=self.export, state="disabled")
         self.save.pack(side="right")
-        ttk.Label(outer, textvariable=self.selection, wraplength=580).pack(anchor="w", pady=(8, 0))
-        ttk.Label(outer, textvariable=self.destination, wraplength=580).pack(anchor="w")
-        icc = ttk.Checkbutton(outer, text="同时移除 ICC 颜色配置（可能改变显示颜色）",
-                              variable=self.strip_icc)
-        icc.pack(anchor="w", pady=(2, 8))
-        self.controls.append(icc)
+        ttk.Label(page, textvariable=self.selection, wraplength=580).pack(anchor="w", pady=(8, 8))
+        if clean:
+            ttk.Label(page, textvariable=self.destination, wraplength=580).pack(anchor="w")
+            icc = ttk.Checkbutton(page, text="同时移除 ICC 颜色配置（可能改变显示颜色）",
+                                  variable=self.strip_icc)
+            icc.pack(anchor="w", pady=(2, 8))
+            self.controls.append(icc)
 
-        panes = ttk.Panedwindow(outer, orient="vertical")
+        panes = ttk.Panedwindow(page, orient="vertical")
         panes.pack(fill="both", expand=True)
         table_box = ttk.Frame(panes)
-        self.table = ttk.Treeview(table_box, columns=("file", "state", "output"),
+        columns = ("file", "state", "output") if clean else ("file", "state")
+        self.table = ttk.Treeview(table_box, columns=columns,
                                   show="headings", selectmode="browse", height=6)
-        for name, label, width in (("file", "原图文件", 255), ("state", "结果", 120),
-                                   ("output", "副本文件", 255)):
+        headings = [("file", "原图文件" if clean else "所选文件", 255), ("state", "结果", 120)]
+        if clean:
+            headings.append(("output", "副本文件", 255))
+        for name, label, width in headings:
             self.table.heading(name, text=label)
             self.table.column(name, width=width, stretch=name != "state")
         self.table.bind("<<TreeviewSelect>>", self.show_details)
@@ -70,8 +101,8 @@ class Window:
                                font=("Microsoft YaHei UI", 10), padx=10, pady=8)
         self._scroll(details_box, self.details)
         panes.add(details_box, weight=2)
-        self.set_details("选中结果可查看原图和副本的文件结构、保留项及像素验证。")
-        ttk.Label(outer, textvariable=self.status).pack(anchor="w", pady=(7, 0))
+        self.set_details("选中一条结果查看详细信息。")
+        ttk.Label(page, textvariable=self.status).pack(anchor="w", pady=(7, 0))
 
     @staticmethod
     def _scroll(parent, widget):
@@ -87,17 +118,26 @@ class Window:
         self.details.configure(state="disabled")
 
     def choose_files(self):
-        files = filedialog.askopenfilenames(parent=self.root, title="选择原图",
+        title = "选择要清理的原图" if self.clean else "选择要检测的图片"
+        files = filedialog.askopenfilenames(parent=self.root, title=title,
                   filetypes=[("JPEG 和 PNG", "*.jpg *.jpeg *.png"), ("所有文件", "*")])
         if files:
-            self.paths = files
-            self.selection.set(f"已选 {len(files)} 个文件")
+            self.set_selection(files, f"已选 {len(files)} 个文件")
 
     def choose_folder(self):
         path = filedialog.askdirectory(parent=self.root, title="选择图片文件夹")
         if path:
-            self.paths = (path,)
-            self.selection.set(f"文件夹（仅第一层）　{path}")
+            self.set_selection((path,), f"文件夹（仅第一层）　{path}")
+
+    def set_selection(self, paths, label):
+        self.paths = paths
+        self.selection.set(label)
+        self.results.clear()
+        self.report = None
+        self.table.delete(*self.table.get_children())
+        self.set_details("选中一条结果查看详细信息。")
+        self.save.configure(state="disabled")
+        self.status.set("就绪")
 
     def choose_output(self):
         path = filedialog.askdirectory(parent=self.root, title="选择副本输出位置")
@@ -105,7 +145,10 @@ class Window:
             self.output_dir = path
             self.destination.set(f"输出位置　{path}")
 
-    def start(self, clean):
+    def start(self):
+        if self.processing():
+            messagebox.showinfo("正在处理", "请等待当前批次处理完。", parent=self.root)
+            return
         if not self.paths:
             messagebox.showinfo("截图隐私清理", "请先选择图片或文件夹。", parent=self.root)
             return
@@ -118,7 +161,7 @@ class Window:
         for button in self.controls:
             button.configure(state="disabled")
         self.status.set("正在处理…")
-        Thread(target=self.work, args=(self.paths, self.output_dir or None, clean,
+        Thread(target=self.work, args=(self.paths, self.output_dir or None, self.clean,
                                       self.strip_icc.get()), daemon=True).start()
         self.root.after(60, self.poll)
 
@@ -127,7 +170,7 @@ class Window:
         try:
             for path in inputs(paths):
                 self.events.put(("item", process(path, clean=clean, output_dir=output_dir,
-                                                 strip_icc=strip_icc)))
+                                                 strip_icc=strip_icc, local_details=True)))
         except Exception as exc:
             error = f"处理中断（{exc.__class__.__name__}）"
         finally:
@@ -145,8 +188,10 @@ class Window:
                 return
             index = str(len(self.results))
             self.results.append(value)
-            self.table.insert("", "end", iid=index,
-                              values=(value["input"], STATUS[value["status"]], value["output"] or "—"))
+            cells = (value["input"], STATUS[value["status"]])
+            if self.clean:
+                cells += (value["output"] or "—",)
+            self.table.insert("", "end", iid=index, values=cells)
             if index == "0":
                 self.table.selection_set(index)
             self.status.set(f"已处理 {len(self.results)} 张…")
@@ -186,13 +231,15 @@ class Window:
         lines = [f"{result['input']}　·　{STATUS[result['status']]}"]
         if result.get("error"):
             lines.append(result["error"])
-        for title, key in (("原图", "before"), ("候选副本", "after")):
+        for title, key in ((("原图" if self.clean else "所选图片"), "before"), ("候选副本", "after")):
             image = result[key]
             if image is None:
                 continue
             if key == "after" and result["output"]:
                 title = "已保存副本"
             lines.append(f"\n{title}　{image['format']}　{image['width']} × {image['height']}　{image['bytes']:,} 字节")
+            summary = image["metadata_summary"]
+            lines.append(f"待移除或规范化 {summary['to_remove_or_normalize']} 项 · 保留 {summary['retained']} 项")
             for block in image["blocks"]:
                 hint = "　含 vivo 相关明文线索" if block["vivo_text_hint"] else ""
                 lines.append(f"  {ACTIONS[block['action']]}　{block['marker']} · {block['kind']}　"
@@ -203,6 +250,10 @@ class Window:
                 lines.append("  未发现附加块")
             if image["exif_fields_detected"]:
                 lines.append("  EXIF 字段　" + "、".join(image["exif_fields_detected"]))
+            values = result.get("local_values", {}).get(key, [])
+            if values:
+                lines.append("  可读取的值（仅本机显示）")
+                lines.extend(f"    {item['name']}　{item['value']}" for item in values)
         verification = result["verification"]
         if verification:
             for key, label in (("decoded_input", "原图可解码"), ("decoded_output", "候选副本可解码"),
@@ -213,13 +264,6 @@ class Window:
         lines.extend(result.get("notes", []))
         lines.extend(blocker for blocker in result.get("clean_blockers", []) if blocker != result.get("error"))
         self.set_details("\n".join(lines))
-
-    def close(self):
-        if self.busy:
-            messagebox.showinfo("正在处理", "请等待当前批次写出后关闭窗口。", parent=self.root)
-        else:
-            self.root.destroy()
-
 
 def run():
     root = tk.Tk()

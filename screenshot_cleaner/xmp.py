@@ -17,7 +17,7 @@ class _NoDtd(ElementTree.TreeBuilder):
         raise ValueError("XMP DTD is unsupported")
 
 
-def _text_payload(kind, payload):
+def png_text_payload(kind, payload):
     if kind == b"tEXt":
         return payload
     if kind == b"iTXt":
@@ -85,7 +85,7 @@ class OrientationCheck:
             keyword, sep, data = bytes(payload).partition(b"\x00")
             if not sep or keyword != key:
                 raise ValueError("Missing PNG XMP text delimiter")
-            packet = _text_payload(kind, data)
+            packet = png_text_payload(kind, data)
             if keyword.lower() == b"raw profile type xmp":
                 profile = packet.strip().split(None, 2)
                 if len(profile) != 3 or profile[0].lower() != b"xmp" or not profile[1].isdigit():

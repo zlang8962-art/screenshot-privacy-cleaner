@@ -37,7 +37,11 @@ final class MobileCleaner {
         "ImageDescription", "Make", "Model", "Software", "DateTime", "DateTimeOriginal",
         "DateTimeDigitized", "OffsetTime", "OffsetTimeOriginal", "OffsetTimeDigitized",
         "SubSecTime", "SubSecTimeOriginal", "SubSecTimeDigitized", "Artist", "Copyright",
-        "UserComment", "MakerNote", "ImageUniqueID", "CameraOwnerName", "BodySerialNumber", "LensSerialNumber"
+        "UserComment", "MakerNote", "ImageUniqueID", "CameraOwnerName", "BodySerialNumber", "LensSerialNumber",
+        "LensMake", "LensModel", "ImageWidth", "ImageLength", "PixelXDimension", "PixelYDimension",
+        "ExposureTime", "FNumber", "FocalLength", "PhotographicSensitivity", "Flash", "WhiteBalance",
+        "GPSLatitudeRef", "GPSLatitude", "GPSLongitudeRef", "GPSLongitude", "GPSAltitudeRef",
+        "GPSAltitude", "GPSTimeStamp", "GPSDateStamp", "GPSProcessingMethod", "GPSAreaInformation"
     };
     private final ContentResolver resolver;
     private final File cache;
@@ -64,7 +68,7 @@ final class MobileCleaner {
             }
             String analysis = Python.getInstance().getModule("mobile_bridge").callAttr(
                 "inspect", stagedInput.getAbsolutePath(),
-                stagedOutput == null ? "" : stagedOutput.getAbsolutePath(), clean, stripIcc).toString();
+                stagedOutput == null ? "" : stagedOutput.getAbsolutePath(), clean, stripIcc, true).toString();
             result = new JSONObject(analysis);
             result.put("input", name);
             JSONObject before = result.optJSONObject("before");
@@ -126,14 +130,15 @@ final class MobileCleaner {
             blockers.put("含多个 EXIF 块，Android 版无法核对所有方向值");
         }
         ExifInterface exif = new ExifInterface(image);
+        JSONArray values = row.getJSONObject("local_values").getJSONArray("before");
         for (String tag : EXIF_NAMES) {
-            if (exif.hasAttribute(tag)) names.put(tag);
+            if (exif.hasAttribute(tag)) appendExifAttribute(exif, names, values, tag);
         }
         if (exif.hasAttribute("GPSLatitude") || exif.hasAttribute("GPSLongitude")) {
             names.put("GPSInfo");
         }
         if (exif.hasAttribute(ExifInterface.TAG_ORIENTATION)) {
-            names.put("Orientation");
+            appendExifAttribute(exif, names, values, ExifInterface.TAG_ORIENTATION);
             int orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, -1);
             if (orientation == 0) {
                 row.getJSONArray("notes").put("EXIF 方向值 0 未定义旋转或翻转");
@@ -141,6 +146,16 @@ final class MobileCleaner {
                 blockers.put("EXIF 方向不是默认值，移除可能改变显示方向");
             }
         }
+    }
+
+    private static void appendExifAttribute(ExifInterface exif, JSONArray names, JSONArray values,
+                                            String tag) throws JSONException {
+        names.put(tag);
+        String value = "MakerNote".equals(tag) ? "厂商私有数据" : exif.getAttribute(tag);
+        if (value == null) return;
+        if (value.length() > 512) value = value.substring(0, 512) + " …（已截断）";
+        values.put(new JSONObject().put("name", "EXIF " + tag)
+                   .put("value", value.replaceAll("[\\p{Cntrl}\\p{Cf}]", " ")));
     }
 
     private static byte[] pixels(File file, int width, int height) throws IOException {

@@ -240,6 +240,9 @@ class CleanerTests(unittest.TestCase):
         self.assertEqual(trailer["kind"], "vivo screenshot trailer")
         self.assertEqual(set(trailer["fields"]), set(fields))
         self.assertNotIn(SECRET.decode("ascii"), json.dumps(result))
+        inspected = process(source, local_details=True)
+        values = {item["name"]: item["value"] for item in inspected["local_values"]["before"]}
+        self.assertEqual(values[namespace + "scene"], fields[namespace + "scene"])
         self.assertEqual(cleaned[-2:], b"\xff\xd9")
         self.assertFalse(result["after"]["exif_fields_detected"])
         with Image.open(BytesIO(jpeg)) as before, Image.open(BytesIO(cleaned)) as after:
@@ -439,6 +442,34 @@ class CleanerTests(unittest.TestCase):
         self.assertEqual(outcome, {"image-001": "error", "image-002": "cleaned"})
         self.assertNotIn("broken.png", run.stdout.decode("utf-8"))
         self.assertNotIn(good.name, run.stdout.decode("utf-8"))
+
+    def test_same_detection_checks_original_and_saved_copy(self):
+        for name, data, value_name in (("sample.jpg", jpeg_fixture(), "JPEG 注释"),
+                                       ("sample.png", png_fixture(), "PNG Description")):
+            with self.subTest(name=name):
+                source = self.write(name, data)
+                before = process(source, local_details=True)
+                fields = {item["name"]: item["value"] for item in before["local_values"]["before"]}
+                self.assertEqual(fields[value_name], SECRET.decode("ascii"))
+                self.assertEqual(fields["EXIF Model"], SECRET.decode("ascii"))
+                if name.endswith(".png"):
+                    self.assertEqual(fields["PNG Author"], SECRET.decode("ascii"))
+                self.assertGreater(before["before"]["metadata_summary"]["to_remove_or_normalize"], 0)
+                self.assertIsNone(before["output"])
+
+                clean = process(source, clean=True, local_details=True)
+                copy = self.base / "cleaned" / clean["output"]
+                after = process(copy, local_details=True)
+                self.assertIsNone(after["output"])
+                self.assertEqual(after["before"], clean["after"])
+                self.assertEqual(after["before"]["metadata_summary"]["to_remove_or_normalize"], 0)
+                self.assertGreater(after["before"]["metadata_summary"]["retained"], 0)
+                self.assertEqual(after["local_values"]["before"], [])
+                self.assertEqual(source.read_bytes(), data)
+                public = json.dumps(batch_report([before, clean, after], clean=True, strip_icc=False))
+                self.assertNotIn(SECRET.decode("ascii"), public)
+                self.assertNotIn("local_values", public)
+                self.assertNotIn(name, public)
 
 
 if __name__ == "__main__":
